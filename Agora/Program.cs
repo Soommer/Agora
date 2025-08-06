@@ -7,21 +7,34 @@ using Microsoft.IdentityModel.Tokens;
 using System.Text;
 using Microsoft.OpenApi.Models;
 using Microsoft.Extensions.FileProviders;
-// todo: Logging , Deploy!!
-var MyAllowSpecificOrigins = "_myAllowSpecificOrigins";
+using Serilog;
+using Azure.Storage.Blobs;
+
+
 var builder = WebApplication.CreateBuilder(args);
 
-
-// Add services to the container.
-builder.Services.AddCors(options=>
+builder.Services.AddCors(options =>
 {
-    options.AddPolicy(name: MyAllowSpecificOrigins,
-                      policy =>
-                      {
-                          policy.AllowAnyHeader();
-                      });
+    options.AddPolicy("AllowFrontend", policy =>
+    {
+        policy.WithOrigins(
+                "https://agorafront.wonderfulsand-657cf16a.polandcentral.azurecontainerapps.io",
+                "http://localhost:4200",
+                "http://localhost:5173"
+            )
+            .AllowAnyHeader()
+            .AllowAnyMethod()
+            .AllowCredentials()
+            .WithExposedHeaders("Authorization", "Location");
+    });
 });
 
+
+Log.Logger = new LoggerConfiguration()
+    .WriteTo.Console()
+    .WriteTo.File("logs/log.txt", rollingInterval: RollingInterval.Day)
+    .CreateLogger();
+builder.Host.UseSerilog();
 
 builder.Services.AddControllers();
 builder.Services.AddHttpContextAccessor();
@@ -55,6 +68,13 @@ builder.Services.AddSwaggerGen(options =>
             new List<string>()
         }
     });
+});
+builder.Services.AddMemoryCache();
+
+builder.Services.AddSingleton(x =>
+{
+    var config = x.GetRequiredService<IConfiguration>();
+    return new BlobServiceClient(config["AzureBlob:ConnectionString"]);
 });
 
 builder.Services.AddDbContext<AgoraUsersDbContext>(options =>
@@ -95,35 +115,41 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
         ValidateLifetime = true,
         ValidateIssuerSigningKey = true,
         ValidIssuer = builder.Configuration["Jwt:Issuer"],
-        ValidAudience = builder.Configuration["Jwt:Audiance"],
+        ValidAudience = builder.Configuration["Jwt:Audience"],
         IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(builder.Configuration["Jwt:Key"]))
     });
 
 
 var app = builder.Build();
 
-
-// Configure the HTTP request pipeline.
+/*
 if (app.Environment.IsDevelopment())
-{
-    app.UseSwagger();
-    app.UseSwaggerUI();
-}
+{}
+*/
+app.UseSwagger();
+app.UseSwaggerUI();
 
+app.UseMiddleware<ExceptionMiddleware>();
+app.UseSerilogRequestLogging();
 app.UseHttpsRedirection();
 
-app.UseCors(MyAllowSpecificOrigins);
+app.UseRouting(); 
+
+app.UseCors("AllowFrontend");
+
 
 app.UseAuthentication();
 
 app.UseAuthorization();
 
+/*
 app.UseStaticFiles(new StaticFileOptions
 {
     FileProvider = new PhysicalFileProvider(Path.Combine(Directory.GetCurrentDirectory(), "Images")),
     RequestPath = "/Images"
 });
 
+*/
 app.MapControllers();
 
 app.Run();

@@ -16,5 +16,8 @@ namespace Agora.Models.Domain
         public Guid ForumId { get; set; }
         public Forum Forum { get; set; }
 
+        public Guid? ImageId { get; set; }
+        public Image? Image { get; set; }
+
     }
 }

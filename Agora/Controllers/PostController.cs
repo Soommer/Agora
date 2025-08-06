@@ -19,72 +19,105 @@ namespace Agora.Controllers
     {
         private readonly IPostRepository postRepository;
         private readonly UserManager<ApplicationUser> userManager;
-        public PostController(IPostRepository postRepository, UserManager<ApplicationUser> userManager)
+        private readonly IImageRepository imageRepository;
+        private readonly ILogger<PostController> _logger;
+        public PostController(IPostRepository postRepository, UserManager<ApplicationUser> userManager, IImageRepository imageRepository, ILogger<PostController> logger)
         {
             this.postRepository = postRepository;
             this.userManager = userManager;
+            this.imageRepository = imageRepository;
+            _logger = logger;
         }
 
-        private async Task<bool> AuthorizePostOwnership(Guid id, string userName)
-        {
-            var postToUpdate = await postRepository.GetPostByIdAsync(id);
-            if (postToUpdate == null)
-            {
-                return false;
-            }
-            if (postToUpdate.UserName != userName)
-            {
-                return false;
-            }
-            return true;
-        }
 
         [HttpPost]
         [Authorize(AuthenticationSchemes = JwtBearerDefaults.AuthenticationScheme)]
         public async Task<IActionResult> CreateAsync([FromBody] AddPostDto addPostDto)
         {
-            if (ModelState.IsValid == false)
+            if (!ModelState.IsValid)
             {
+                _logger.LogError("Bad ModelState CreateAsync");
                 return BadRequest(ModelState);
             }
+
+            var userEmail = HttpContext.User.Claims.FirstOrDefault(x => x.Type == ClaimTypes.Email)?.Value;
+            if (string.IsNullOrEmpty(userEmail))
+            {
+                _logger.LogWarning("Unauthorized attempt to create a post.");
+                return Unauthorized();
+            }
+
             var postDomainModel = new Post
             {
                 Title = addPostDto.Title,
                 Body = addPostDto.Body,
                 CreatedDate = DateTime.UtcNow,
-                UserName = HttpContext.User.Claims.Single(x => x.Type == ClaimTypes.Email).Value,
+                UserName = userEmail,
                 ForumId = addPostDto.ForumId,
                 HandsValues = [],
                 HandsEmails = [],
                 Votes = 0
             };
-            postDomainModel = await postRepository.CreatePostAsync(postDomainModel);
-            return Ok(postDomainModel);
-        }
-        [HttpGet]
-        public async Task<IActionResult> GetPaginatedPostsBy(Guid ForumId , int Page, int PageSize, string Filter)
-        {
-            GetPostsDto? PaginatedPostModels;
+
             try
             {
-                PaginatedPostModels = await postRepository.GetAllPostsByVotes(ForumId, Page, PageSize, Filter);
-            } catch (Exception ex) 
-            {
-                return NotFound($" Error wrong: {ex.Message}");
+                postDomainModel = await postRepository.CreatePostAsync(postDomainModel);
+                return Ok(postDomainModel);
             }
-            return Ok(PaginatedPostModels);
+            catch (Exception ex)
+            {
+                _logger.LogError($"Error CreateAsync : {ex.Message}");
+                return NotFound($"{ex.Message}");
+            }
+        }
+        [HttpGet]
+        public async Task<IActionResult> GetPaginatedPostsBy(Guid ForumId, int Page, int PageSize, string Filter)
+        {
+            var UserEmail = HttpContext.User.Claims.FirstOrDefault(x => x.Type == ClaimTypes.Email)?.Value;
+            if (UserEmail == null)
+            {
+                UserEmail = "";
+            }
+            try
+            {
+                GetPostsDto paginatedPosts = await postRepository.GetAllPostsByVotes(ForumId, Page, PageSize, Filter, UserEmail);
+                if (paginatedPosts == null || paginatedPosts.Posts.Count == 0)
+                {
+                    return NoContent();
+                }
+
+                var emailList = paginatedPosts.Posts.Select(post => post.UserName).ToArray();
+                var userImages = await imageRepository.ReturnImageByEmailAsync(emailList);
+
+                paginatedPosts.Posts.Zip(userImages, (post, image) => post.UserImage = image).ToList();
+
+                return Ok(paginatedPosts);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError($"Error GetPaginatedPostsBy : {ex.Message}");
+
+                return BadRequest($"Error occurred: {ex.Message}");
+            }
         }
 
         [HttpGet]
         [Route("single")]
         public async Task<IActionResult> GetPostById(Guid id)
         {
-            Post? PostDomainModel;
+            var UserEmail = HttpContext.User.Claims.FirstOrDefault(x => x.Type == ClaimTypes.Email)?.Value;
+            if (UserEmail == null)
+            {
+                UserEmail = "";
+            }
+            PostReturn? PostDomainModel;
             try
             {
-                PostDomainModel = await postRepository.GetPostByIdAsync(id);
+                PostDomainModel = await postRepository.GetPostByIdAsync(id, UserEmail);
             } catch (Exception ex)
             {
+                _logger.LogError($"Error GetPostById : {ex.Message}");
+
                 return BadRequest($"{ex.Message}");
             }
             return Ok(PostDomainModel);
@@ -93,43 +126,49 @@ namespace Agora.Controllers
         [HttpPut]
         [Route("{id:Guid}")]
         [Authorize(AuthenticationSchemes = JwtBearerDefaults.AuthenticationScheme)]
-        public async Task<IActionResult> UpdatePostBody([FromRoute] Guid Id, [FromBody] string NewBody)
+        public async Task<IActionResult> UpdatePostBody([FromRoute] Guid id, [FromBody] string NewBody)
         {
-
-            string userName = HttpContext.User.Claims.Single(x => x.Type == ClaimTypes.Email).Value;
-            if (!await AuthorizePostOwnership(Id, userName))
+            string? userName = HttpContext.User.Claims.FirstOrDefault(x => x.Type == ClaimTypes.Email)?.Value;
+            if (string.IsNullOrEmpty(userName))
             {
-                return BadRequest("No authorization");
-
+                return Unauthorized();
             }
-            Post? updatetPost;
             try
             {
-                updatetPost = await postRepository.EditPostBody(Id, NewBody);
-            } catch (Exception ex) 
-            {
-                return NotFound($"{ex.Message}");
+                var updatetPost = await postRepository.EditPostBody(id, NewBody);
+                if (updatetPost == null)
+                {
+                    return NotFound("Post not found.");
+                }
+
+                return Ok(updatetPost);
             }
-            return Ok(updatetPost);
+            catch (Exception ex)
+            {
+                _logger.LogError($"Error UpdatePostBody : {ex.Message}");
+                return BadRequest($"An error occurred while updating the post: {ex.Message}");
+            }
         }
+
 
         [HttpDelete]
         [Route("{id:Guid}")]
         [Authorize(AuthenticationSchemes = JwtBearerDefaults.AuthenticationScheme)]
         public async Task<IActionResult> DeletePost([FromRoute] Guid id)
         {
-            string userName = HttpContext.User.Claims.Single(x => x.Type == ClaimTypes.Email).Value;
             Post? PostDomainModel;
-            if (!await AuthorizePostOwnership(id, userName))
+            string? userName = HttpContext.User.Claims.FirstOrDefault(x => x.Type == ClaimTypes.Email)?.Value;
+            if (string.IsNullOrEmpty(userName))
             {
-                return BadRequest("No authorization");
-
+                return Unauthorized();
             }
             try
             {
                 PostDomainModel = await postRepository.DeletePost(id);
             } catch (Exception ex)
             {
+                _logger.LogError($"Error DeletePost : {ex.Message}");
+
                 return NotFound($"{ex.Message}");
             }
             return Ok("Post Deleted");
@@ -137,21 +176,26 @@ namespace Agora.Controllers
 
         [HttpPost]
         [Route("vote")]
-        [Authorize(AuthenticationSchemes =JwtBearerDefaults.AuthenticationScheme)]
+        [Authorize(AuthenticationSchemes = JwtBearerDefaults.AuthenticationScheme)]
         public async Task<IActionResult> VoteOnPost([FromBody] HandRequestDto handRequestDto)
         {
-            Console.Write(handRequestDto);
-            string userEmail = HttpContext.User.Claims.Single(x => x.Type == ClaimTypes.Email).Value;
-            handRequestDto.UserEmail = userEmail;
-            long voteCounter;
+            var userEmail = HttpContext.User.Claims.FirstOrDefault(x => x.Type == ClaimTypes.Email)?.Value;
+            if (string.IsNullOrEmpty(userEmail))
+            {
+                return Unauthorized();
+            }
+
             try
             {
-                voteCounter = await postRepository.PutHandDownOrUp(handRequestDto);
-            } catch (Exception ex)
+                long voteCounter = await postRepository.PutHandDownOrUp(handRequestDto, userEmail);
+                return Ok(voteCounter);
+            }
+            catch (Exception ex)
             {
+                _logger.LogError($"Error VoteOnPost : {ex.Message}");
                 return BadRequest($"{ex.Message}");
             }
-            return Ok(voteCounter);
         }
+
     }
 }

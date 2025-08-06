@@ -17,80 +17,135 @@ namespace Agora.Controllers
     {
         private readonly ICommentRepository commentRepository;
         private readonly UserManager<ApplicationUser> userManager;
-        public CommentController(ICommentRepository commentRepository, UserManager<ApplicationUser> userManager)
+        private readonly ILogger<CommentController> _logger;
+
+        public CommentController(ICommentRepository commentRepository, UserManager<ApplicationUser> userManager, ILogger<CommentController> logger)
         {
             this.commentRepository = commentRepository;
             this.userManager = userManager;
-        }
-        private async Task<bool> AuthorizePostOwnership(Guid id, string userEmail)
-        {
-            var postToUpdate = await commentRepository.GetCommentByIdAsync(id);
-            if (postToUpdate == null)
-            {
-                return false;
-            }
-            if (postToUpdate.UserEmail != userEmail)
-            {
-                return false;
-            }
-            return true;
+            _logger = logger;
         }
 
         [HttpPost]
         [Authorize(AuthenticationSchemes = JwtBearerDefaults.AuthenticationScheme)]
         public async Task<IActionResult> CreateAsync([FromBody] AddCommentDto addCommentDto)
         {
-            if(ModelState.IsValid == false)
+            if (ModelState.IsValid == false)
             {
                 return BadRequest("Bad Model");
             }
-            
+
+            var userEmail = HttpContext.User.Claims.FirstOrDefault(x => x.Type == ClaimTypes.Email)?.Value;
+            if (string.IsNullOrEmpty(userEmail))
+            {
+                return Unauthorized();
+            }
+
             var CommentDomainModel = new Comment
             {
                 Body = addCommentDto.Body,
                 CreatedDate = DateTime.UtcNow,
-                UserEmail = HttpContext.User.Claims.Single(x => x.Type == ClaimTypes.Email).Value,
+                UserEmail = userEmail,
                 HandsEmails = [],
                 HandsValue = [],
                 Votes = 0,
                 PostId = addCommentDto.PostId,
             };
 
-            Console.Write("\n Creation START \n");
-            CommentDomainModel = await commentRepository.CreateCommentAsync(CommentDomainModel);
-            return Ok(CommentDomainModel);
-        }
-        [HttpGet]
-        public async Task<IActionResult> GetPaginatedCommentsBy(Guid id, int Page, int PageSize, string Filter)
-        {
-            // Do Poprawy
-            GetCommentsDto? PaginatedPostModel;
             try
             {
-                PaginatedPostModel = await commentRepository.GetAllCommentsFromPostAsync(id, Page, PageSize, Filter);
+                CommentDomainModel = await commentRepository.CreateCommentAsync(CommentDomainModel);
+                if (CommentDomainModel == null)
+                {
+                    _logger.LogError("CreateCommentAsync error");
+                    return NotFound("Something went wrong");
+                }
             }
             catch (Exception ex)
             {
-                return BadRequest($"{ex.Message}");
+                _logger.LogError($"Error in CreateAsync: {ex.Message}");
+                return StatusCode(500, "An error occurred while creating the comment.");
             }
-            return Ok(PaginatedPostModel);
+
+            return Ok(CommentDomainModel);
         }
+
+        [HttpGet]
+        public async Task<IActionResult> GetPaginatedCommentsBy(Guid id, int Page, int PageSize, string? Filter)
+        {
+            var UserEmail = HttpContext.User.Claims.FirstOrDefault(x => x.Type == ClaimTypes.Email)?.Value;
+            if (UserEmail == null)
+            {
+                UserEmail = "";
+            }
+
+            if (id == Guid.Empty)
+            {
+                _logger.LogWarning("Invalid Post ID in GetPaginatedCommentsBy.");
+                return BadRequest("Invalid Post ID.");
+            }
+
+            if (Page < 1 || PageSize < 1)
+            {
+                _logger.LogWarning("Invalid pagination parameters in GetPaginatedCommentsBy.");
+                return BadRequest("Page and PageSize must be greater than 0.");
+            }
+
+            try
+            {
+                var PaginatedPostModel = await commentRepository.GetAllCommentsFromPostAsync(id, Page, PageSize, Filter ?? "ByVotesDescending", UserEmail);
+
+                if (PaginatedPostModel == null)
+                {
+                    _logger.LogWarning($"No comments found for Post ID: {id}");
+                    return NoContent();
+                }
+
+                return Ok(PaginatedPostModel);
+            }
+            catch (KeyNotFoundException ex)
+            {
+                _logger.LogWarning($"Post ID {id} not found: {ex.Message}");
+                return NotFound("Post not found.");
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError($"Error GetPaginatedCommentsBy: {ex.Message}");
+                return StatusCode(500, "An error occurred while retrieving comments.");
+            }
+        }
+
         [HttpDelete]
         [Route("{id:Guid}")]
         [Authorize(AuthenticationSchemes = JwtBearerDefaults.AuthenticationScheme)]
         public async Task<IActionResult> DeleteComment([FromRoute] Guid id)
         {
-            string userName = HttpContext.User.Claims.Single(x => x.Type == ClaimTypes.Email).Value;
-            if(!await AuthorizePostOwnership(id, userName))
+            string? userName = HttpContext.User.Claims.FirstOrDefault(x => x.Type == ClaimTypes.Email)?.Value;
+            if (string.IsNullOrEmpty(userName))
             {
+                return Unauthorized();
+            }
+            var postToDelete = await commentRepository.GetCommentByIdAsync(id);
+            if (postToDelete == null)
+            {
+                return NotFound("Comment not found");
+            }
+            if (postToDelete.UserEmail != userName)
+            {
+                _logger.LogError($"{postToDelete.Id}");
                 return BadRequest("User Not Authorized");
             }
             try
             {
                 var commentDomainModel = await commentRepository.DeleteCommentAsync(id);
+                if (commentDomainModel == null)
+                {
+                    return NotFound("Comment not found"); 
+                }
             }
             catch (Exception ex)
             {
+                _logger.LogError($"Error DeleteComment : {ex.Message}");
                 return BadRequest($"{ex.Message}");
             }
             return Ok("Deleted");
@@ -100,14 +155,24 @@ namespace Agora.Controllers
         [HttpPut]
         [Route("{id:Guid}")]
         [Authorize(AuthenticationSchemes = JwtBearerDefaults.AuthenticationScheme)]
-
-        public async Task<IActionResult> UpdatePostBody([FromRoute] Guid id, [FromBody] string newBody)
+        public async Task<IActionResult> UpdateCommentBody([FromRoute] Guid id, [FromBody] string newBody)
         {
-            string userName = HttpContext.User.Claims.Single(x => x.Type == ClaimTypes.Name).Value;
-            Comment updateComment;
-            if (!await AuthorizePostOwnership(id, userName))
+            string? userName = HttpContext.User.Claims.FirstOrDefault(x => x.Type == ClaimTypes.Email)?.Value;
+            if (string.IsNullOrEmpty(userName))
             {
-                return BadRequest("No Authorization");
+                return Unauthorized();
+            }
+            Comment updateComment;
+            var postToDelete = await commentRepository.GetCommentByIdAsync(id);
+
+            if (postToDelete == null)
+            {
+                return NotFound("Comment not found");
+            }
+            if (postToDelete.UserEmail != userName)
+            {
+                _logger.LogError($"{postToDelete.Id}");
+                return BadRequest("User Not Authorized");
             }
             try
             {
@@ -115,6 +180,7 @@ namespace Agora.Controllers
             }
             catch (Exception ex)
             {
+                _logger.LogError($"Error UpdatePostBody : {ex.Message}");
                 return BadRequest($"{ex.Message}");
             }
             return Ok(updateComment);
@@ -125,14 +191,19 @@ namespace Agora.Controllers
         [Authorize(AuthenticationSchemes = JwtBearerDefaults.AuthenticationScheme)]
         public async Task<IActionResult> VoteOnComment([FromBody] HandRequestDto handRequestDto)
         {
-            string userEmail = HttpContext.User.Claims.Single(x => x.Type == ClaimTypes.Email).Value;
-            handRequestDto.UserEmail = userEmail;
+            string? userEmail = HttpContext.User.Claims.FirstOrDefault(x => x.Type == ClaimTypes.Email)?.Value;
+            if (string.IsNullOrEmpty(userEmail))
+            {
+                return Unauthorized();
+            }
             long voteCounter;
             try
             {
-                voteCounter = await commentRepository.PutHandDownOrUp(handRequestDto);
+                voteCounter = await commentRepository.PutHandDownOrUp(handRequestDto, userEmail);
             } catch (Exception ex)
             {
+                _logger.LogError($"Error VoteOnComment : {ex.Message}");
+
                 return BadRequest($"{ex.Message}");
             }
             return Ok(voteCounter);

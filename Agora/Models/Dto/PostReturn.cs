@@ -10,11 +10,17 @@ namespace Agora.Models.Dto
         public DateTime CreatedDate { get; set; }
         public string UserName { get; set; }
 
+        public bool isOwner { get; set; }
+
         public List<string> HandsEmails { get; set; }
         public List<bool> HandsValues { get; set; }
         public long Votes { get; set; }
 
         public Guid ForumId { get; set; }
         public string? ForumName { get; set; }
+
+        public Guid? ImageId { get; set; }
+        public Image? Image { get; set; }
+        public string UserImage { get; set; }
     }
 }

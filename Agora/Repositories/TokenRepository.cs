@@ -1,17 +1,24 @@
-﻿using Microsoft.AspNetCore.Identity;
+﻿using Agora.Data;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
 using System.Text;
+using System.Security.Cryptography;
 
 namespace Agora.Repositories
 {
     public class TokenRepository : ITokenRepository
     {
+        private readonly UserManager<ApplicationUser> _userManager;
+        private readonly ApiDbContext _dbContext;
         private readonly IConfiguration configuration;
-        public TokenRepository(IConfiguration configuration) 
+        public TokenRepository(IConfiguration configuration, UserManager<ApplicationUser> userManager, ApiDbContext dbContext) 
         { 
             this.configuration = configuration;
+            _userManager = userManager;
+            _dbContext = dbContext;
         }
         public string CreateJwtToken(IdentityUser user, List<string> roles)
         {
@@ -28,12 +35,34 @@ namespace Agora.Repositories
 
             var token = new JwtSecurityToken(
                 configuration["Jwt:Issuer"],
-                configuration["Jwt:Audiance"],
+                configuration["Jwt:Audience"],
                 claims,
-                expires: DateTime.Now.AddMinutes(15),
+                expires: DateTime.Now.AddMinutes(5),
                 signingCredentials: credentials);
 
             return new JwtSecurityTokenHandler().WriteToken(token);
+        }
+
+        public async Task<string> GenerateRefreshTokenAsync(ApplicationUser user)
+        {
+            var refreshToken = Convert.ToBase64String(RandomNumberGenerator.GetBytes(64));
+            user.RefreshToken = refreshToken;
+            user.RefreshTokenExpiry = DateTime.UtcNow.AddDays(7); 
+
+            await _userManager.UpdateAsync(user);
+            return refreshToken;
+        }
+
+        public async Task<ApplicationUser?> ValidateRefreshTokenAsync(string refreshToken)
+        {
+            var user = await _userManager.Users.FirstOrDefaultAsync(u => u.RefreshToken == refreshToken);
+
+            if (user == null || user.RefreshTokenExpiry < DateTime.UtcNow)
+            {
+                return null; 
+            }
+
+            return user;
         }
     }
 }

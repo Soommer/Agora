@@ -9,5 +9,7 @@ namespace Agora.Data
         public List<Guid> LikedPosts { get; set; } = new List<Guid>();
         public List<Guid> LikedComments { get; set; } = new List<Guid>();
         public Guid? ImageId {  get; set; }
+        public string? RefreshToken { get; set; } 
+        public DateTime? RefreshTokenExpiry { get; set; } 
     }
 }

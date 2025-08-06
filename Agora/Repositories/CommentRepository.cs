@@ -2,6 +2,7 @@
 using Agora.Models.Domain;
 using Agora.Models.Dto;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Hosting;
 using System.Runtime.CompilerServices;
 
 namespace Agora.Repositories
@@ -52,58 +53,68 @@ namespace Agora.Repositories
             return existingComment;
         }
 
-        public async Task<GetCommentsDto?> GetAllCommentsFromPostAsync(Guid id, int Page, int PageSize, string Filter)
+        public async Task<GetCommentsDto?> GetAllCommentsFromPostAsync(Guid id, int Page, int PageSize, string Filter, string UserEmail)
         {
-            int skipNumber; 
-            if (Page == 1)
+            int skipNumber = Math.Max((Page - 1) * PageSize, 0);
+
+            IQueryable<Comment> query = DbContext.Comments.Where(x => x.PostId == id);
+
+            query = Filter switch
             {
-                skipNumber = 0;
-            } else
+                "ByVotesAscending" => query.OrderBy(x => x.Votes),
+                "ByVotesDescending" => query.OrderByDescending(x => x.Votes),
+                "ByDateAscending" => query.OrderBy(x => x.CreatedDate),
+                "ByDateDescending" => query.OrderByDescending(x => x.CreatedDate),
+                _ => query
+            };
+
+            var Comments = await query.Skip(skipNumber).Take(PageSize).ToListAsync();
+
+            if (!Comments.Any())
             {
-                skipNumber = Page - 1 * PageSize;
+                return new GetCommentsDto
+                {
+                    Comments = new List<ReturnCommentDto>(),
+                    PageSize = PageSize,
+                    PageNumber = Page,
+                    Filter = Filter
+                };
             }
-            int postCount = await DbContext.Comments.CountAsync();
-            if (skipNumber >= postCount)
+
+            var userEmails = Comments.Select(c => c.UserEmail).Distinct().ToList();
+
+            var images = await DbContext.Images
+                .Where(img => userEmails.Contains(img.UserEmail) && img.FileName=="userprofile")
+                .AsNoTracking()
+                .ToListAsync();
+
+
+            var returnComments = Comments.Select(comment => new ReturnCommentDto
             {
-                skipNumber = postCount - 1;
-            }
-            List<Comment>? Comments;
-            switch (Filter)
-            {
-                // ToDo 
-                case "ByVotesAscending":
-                    Comments = await DbContext.Comments.Where(x => x.PostId == id).OrderByDescending(s => s.Votes).Skip(skipNumber).Take(PageSize).ToListAsync();
-                    Comments.Reverse();
-                    break;
-                case "ByVotesDescending":
-                    Comments = await DbContext.Comments.Where(x => x.PostId == id).OrderByDescending(s => s.Votes).Skip(skipNumber).Take(PageSize).ToListAsync();
-                    break;
-                case "ByNewest":
-                    Comments = await DbContext.Comments.Where(x => x.PostId == id).OrderByDescending(s => s.CreatedDate).Skip(skipNumber).Take(PageSize).ToListAsync();
-                    break;
-                default:
-                    Comments = null;
-                    break;
-            }
-            if (Comments == null || Comments.Count == 0)
-            {
-                throw new Exception("No Comments");
-            }
-            var Images = new List<Image?>();
-            foreach (var comment in Comments) 
-            {
-                var img = await GetImageForUserEmail(comment.UserEmail);
-                Images.Add(img);
-            }
+                Id = comment.Id,
+                Body = comment.Body,
+                CreatedDate = comment.CreatedDate,
+                UserEmail = comment.UserEmail,
+                IsOwner = comment.UserEmail == UserEmail,
+                HandsEmails = comment.HandsEmails,
+                HandsValue = comment.HandsValue,
+                Votes = comment.Votes,
+                PostId = comment.PostId,
+                Post = comment.Post,
+                UserImage = images.FirstOrDefault(img => img.UserEmail == comment.UserEmail)?.FilePath ?? ""
+            }).ToList();
+
             return new GetCommentsDto
             {
-                Comments = Comments,
-                Images = Images,
+                Comments = returnComments,
                 PageSize = PageSize,
                 PageNumber = Page,
-                Filter = Filter,
+                Filter = Filter
             };
         }
+
+
+
 
         public async Task<Comment?> GetCommentByIdAsync(Guid id)
         {
@@ -116,14 +127,14 @@ namespace Agora.Repositories
         }
 
 
-        public async Task<long> PutHandDownOrUp(HandRequestDto handRequestDto)
+        public async Task<long> PutHandDownOrUp(HandRequestDto handRequestDto, string userEmail)
         {
             Comment? ExistingComment = await DbContext.Comments.FirstOrDefaultAsync(x => x.Id == handRequestDto.PostId);
             if (ExistingComment == null) 
             {
                 throw new Exception("Post not Found");
             }
-            int index = ExistingComment.HandsEmails.IndexOf(handRequestDto.UserEmail);
+            int index = ExistingComment.HandsEmails.IndexOf(userEmail);
             if(index >= 0) 
             {
                 if (ExistingComment.HandsValue[index] == handRequestDto.UpOrDown)
@@ -145,7 +156,7 @@ namespace Agora.Repositories
                     return ExistingComment.Votes;
                 }
             }
-            ExistingComment.HandsEmails.Add(handRequestDto.UserEmail);
+            ExistingComment.HandsEmails.Add(userEmail);
             ExistingComment.HandsValue.Add(handRequestDto.UpOrDown);
             if(handRequestDto.UpOrDown == true)
             {

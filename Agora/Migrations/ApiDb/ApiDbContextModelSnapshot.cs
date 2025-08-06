@@ -66,7 +66,8 @@ namespace Agora.Migrations.ApiDb
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uniqueidentifier");
 
-                    b.Property<string>("BanerUrl")
+                    b.Property<string>("BannerUrl")
+                        .IsRequired()
                         .HasColumnType("nvarchar(max)");
 
                     b.Property<DateTime>("CreatedAt")
@@ -81,6 +82,7 @@ namespace Agora.Migrations.ApiDb
                         .HasColumnType("nvarchar(max)");
 
                     b.Property<string>("MiniatureUrl")
+                        .IsRequired()
                         .HasColumnType("nvarchar(max)");
 
                     b.Property<string>("Name")
@@ -159,6 +161,9 @@ namespace Agora.Migrations.ApiDb
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
 
+                    b.Property<Guid?>("ImageId")
+                        .HasColumnType("uniqueidentifier");
+
                     b.Property<string>("Title")
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
@@ -173,6 +178,8 @@ namespace Agora.Migrations.ApiDb
                     b.HasKey("Id");
 
                     b.HasIndex("ForumId");
+
+                    b.HasIndex("ImageId");
 
                     b.ToTable("Posts");
                 });
@@ -196,7 +203,13 @@ namespace Agora.Migrations.ApiDb
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
 
+                    b.HasOne("Agora.Models.Domain.Image", "Image")
+                        .WithMany()
+                        .HasForeignKey("ImageId");
+
                     b.Navigation("Forum");
+
+                    b.Navigation("Image");
                 });
 #pragma warning restore 612, 618
         }
